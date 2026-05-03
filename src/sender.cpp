@@ -28,11 +28,22 @@
 #define BUZZER     33     // GPIO za buzzer (delujoce za aktivni in pasivni piezo prek tone())
 #define BUZZER_HZ  2700   // tipicna resonancna frekvenca piezo elementa
 
-// GPIO pini - LoRa (Običajne vrednosti za TTGO T-Beam VSPI)
+// GPIO pini - LoRa (TTGO T-Beam: SX1276 je hardwired na te pine)
+#define LORA_SCK   5
+#define LORA_MISO  19
+#define LORA_MOSI  27
 #define LORA_SS    18
 #define LORA_RST   23
 #define LORA_DIO0  26
-#define LORA_FREQ  868E6  // Frekvenca za Evropo (868 MHz)
+
+// LoRa radio config — MORA biti identicen z receiverjem!
+#define LORA_FREQ          868E6   // 868 MHz (EU868)
+#define LORA_BW            125E3   // 125 kHz bandwidth
+#define LORA_SF            7       // spreading factor 7
+#define LORA_CR_DENOM      5       // coding rate 4/5 (5..8 = 4/5..4/8)
+#define LORA_TX_POWER_DB   17      // dBm
+#define LORA_PREAMBLE_LEN  8       // simbolov
+#define LORA_SYNC_WORD     0x2B    // mora ujemati receiverja
 
 // Konfiguracija delovanja
 #define RFID_WRITE_BLOCK 1
@@ -42,11 +53,17 @@
 MFRC522 rfid(PIN_SS, PIN_RST);
 MFRC522::MIFARE_Key key;
 
+// LoRa potrebuje svoj SPI bus (HSPI), ker je default SPI (VSPI) preusmerjen
+// na RFID pine. Brez locenega busa LoRa.begin() govori SPI na pine 14/4/13,
+// kjer je MFRC522, in nikoli ne dosege SX1276.
+SPIClass loraSPI(HSPI);
+
 static byte lastUID[10] = {0};
 static byte lastUIDLen = 0;
 static unsigned long lastCardTime = 0;
 static unsigned long lastHeartbeat = 0;
 static bool systemReady = false;
+static bool loraReady = false;
 
 
 // ============================================================
@@ -562,6 +579,10 @@ bool writeHMACToUltralight(const String &hmacStr) {
 // LoRa komunikacija posiljatelja z ACK podporo
 // ============================================================
 bool sendLoRaWithAck(const String &payload, int maxRetries = 3) {
+  if (!loraReady) {
+    Serial.println(F("[ERR] LoRa ni inicializirana - transmit preskocen."));
+    return false;
+  }
   for (int i = 1; i <= maxRetries; i++) {
     Serial.printf("[LoRa] Posiljam (%d/%d): %s\n", i, maxRetries, payload.c_str());
     LoRa.beginPacket();
@@ -651,10 +672,26 @@ void setup() {
     return;
   }
 
-  // LoRa inicializacija
+  // LoRa inicializacija na LOCENEM SPI busu (HSPI), da ne trci z RFID-jem na
+  // default SPI. Vsi radio parametri morajo biti enaki kot na receiverju.
+  loraSPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS);
+  LoRa.setSPI(loraSPI);
   LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
   if (!LoRa.begin(LORA_FREQ)) {
-    Serial.println(F("[ERR] LoRa ni zaznana! Program se bo vseeno izvajal (ni nujno blokiran)."));
+    Serial.println(F("[ERR] LoRa ni zaznana! Preveri napajanje SX1276 in pine 5/19/27/18/23/26."));
+    loraReady = false;
+  } else {
+    LoRa.setSignalBandwidth(LORA_BW);
+    LoRa.setSpreadingFactor(LORA_SF);
+    LoRa.setCodingRate4(LORA_CR_DENOM);
+    LoRa.setTxPower(LORA_TX_POWER_DB);
+    LoRa.setPreambleLength(LORA_PREAMBLE_LEN);
+    LoRa.setSyncWord(LORA_SYNC_WORD);
+    LoRa.enableCrc();
+    loraReady = true;
+    Serial.printf("[LoRa] %.0f MHz, BW=%.0f kHz, SF=%d, CR=4/%d, P=%d dBm, sync=0x%02X\n",
+                  LORA_FREQ / 1E6, LORA_BW / 1E3, LORA_SF, LORA_CR_DENOM,
+                  LORA_TX_POWER_DB, LORA_SYNC_WORD);
   }
 
   systemReady = true;
